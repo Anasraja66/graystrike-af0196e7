@@ -14,6 +14,7 @@ import {
   Fingerprint,
   GitBranch,
   HeartHandshake,
+  Loader2,
   LockKeyhole,
   Menu,
   ScanLine,
@@ -26,6 +27,36 @@ import {
 
 import { Button } from "@/components/ui/button";
 import scanPreview from "@/assets/graystrike-scan-product.png";
+
+type AuditFinding = {
+  cwe: string;
+  title: string;
+  severity: string;
+  location: string;
+  confidence?: string;
+  evidence?: {
+    request?: string;
+    response_status?: number;
+    observed_header?: string;
+    note?: string;
+  };
+  repaired_code?: string | null;
+  smt_verified?: boolean;
+  z3_verdict?: string;
+};
+
+type AuditResponse = {
+  status: string;
+  scan_mode?: string;
+  target_url: string;
+  target_domain: string;
+  audit_duration_seconds: number;
+  findings_count: number;
+  findings: AuditFinding[];
+  limitations?: string[];
+  error?: string;
+  pull_request_branch?: string;
+};
 
 export const Route = createFileRoute("/")({
   head: () => ({
@@ -118,19 +149,64 @@ const productPillars = [
 function GrayStrikeHome() {
   const [website, setWebsite] = useState("");
   const [scanMessage, setScanMessage] = useState("");
+  const [isScanning, setIsScanning] = useState(false);
+  const [auditResult, setAuditResult] = useState<AuditResponse | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
 
-  function handleScan(event: FormEvent<HTMLFormElement>) {
+  async function handleScan(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    setScanMessage(
-      website.trim()
-        ? "Free scans are not connected yet, so your website has not been scanned."
-        : "Enter your website address to request a free scan.",
-    );
+    const raw = website.trim();
+    if (!raw) {
+      setScanMessage("Enter your website or app address to run an instant audit.");
+      return;
+    }
+
+    const normalizedUrl = /^https?:\/\//i.test(raw) ? raw : `https://${raw}`;
+    setWebsite(normalizedUrl);
+    setIsScanning(true);
+    setScanMessage("Running non-destructive security assessment...");
+
+    try {
+      const response = await fetch("/api/v1/audit/run-url-audit", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          target_url: normalizedUrl,
+          client_name: "Web Visitor",
+          environment: "ci_cd_sandbox",
+          user_role: "secops_admin",
+          auto_remediate: true,
+          scan_mode: "live",
+        }),
+      });
+
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        setAuditResult(null);
+        setScanMessage(data?.detail || `Request blocked or failed (status ${response.status}).`);
+        return;
+      }
+
+      if (data.status === "TARGET_UNREACHABLE" || data.status?.startsWith("BLOCKED_")) {
+        setAuditResult(null);
+        setScanMessage(data.error || "Target could not be scanned.");
+        return;
+      }
+
+      setAuditResult(data as AuditResponse);
+      const verifiedCount = (data.findings || []).filter((f: AuditFinding) => f.smt_verified).length;
+      setScanMessage(
+        `Completed in ${data.audit_duration_seconds}s (${data.scan_mode || "LIVE"}): ${data.findings_count} findings observed, ${verifiedCount} formally verified.`,
+      );
+    } catch {
+      setScanMessage("Could not reach the audit server. Make sure the local backend API is running.");
+    } finally {
+      setIsScanning(false);
+    }
   }
 
   return (
-    <main>
+    <main id="home">
       <header className="site-header">
         <div className="site-header-inner">
           <a className="brand" href="#home" aria-label="GrayStrike home">
@@ -184,7 +260,8 @@ function GrayStrikeHome() {
                 <input
                   id="scan-website"
                   name="website"
-                  type="url"
+                  type="text"
+                  inputMode="url"
                   placeholder="Enter your website or app URL"
                   autoComplete="url"
                   value={website}
@@ -195,10 +272,18 @@ function GrayStrikeHome() {
                 />
                 <span className="https-hint">https://</span>
               </div>
-              <Button type="submit" className="button-blue scan-button">
-                Scan free <ArrowRight aria-hidden="true" />
+              <Button type="submit" className="button-blue scan-button" disabled={isScanning}>
+                {isScanning ? (
+                  <>Scanning <Loader2 className="animate-spin" aria-hidden="true" /></>
+                ) : (
+                  <>Scan free <ArrowRight aria-hidden="true" /></>
+                )}
               </Button>
-              {scanMessage && <p className="scan-feedback" role="status">{scanMessage}</p>}
+              {scanMessage && (
+                <p className={`scan-feedback${auditResult && !isScanning ? " scan-feedback-success" : ""}`} role="status">
+                  {scanMessage}
+                </p>
+              )}
             </form>
             <div className="hero-note">
               <span className="note-check"><Check aria-hidden="true" /></span>
@@ -214,20 +299,86 @@ function GrayStrikeHome() {
             </div>
           </div>
 
-          <div className="hero-visual" aria-label="Example GrayStrike security audit">
+          <div className="hero-visual" aria-label={auditResult ? `Audit report for ${auditResult.target_domain}` : "Example GrayStrike security audit"}>
             <div className="visual-topline">
-              <span className="visual-live"><span />Example audit</span>
-              <span className="visual-caption">CLEAR. CHECKED. READY.</span>
+              <span className="visual-live">
+                <span />
+                {auditResult ? `Live audit · ${auditResult.target_domain}` : "Example audit"}
+              </span>
+              <span className="visual-caption">
+                {auditResult
+                  ? `${auditResult.scan_mode === "SANDBOX_DEMO_SIMULATION" ? "DEMO" : "LIVE"} · ${auditResult.findings_count} FINDINGS`
+                  : "CLEAR. CHECKED. READY."}
+              </span>
             </div>
-            <div className="product-preview">
-              <img
-                src={scanPreview}
-                width={1536}
-                height={1024}
-                alt="Example GrayStrike security audit: three findings checked, with three verified fixes ready."
-                fetchPriority="high"
-              />
-            </div>
+            {auditResult ? (
+              <div className="live-audit-panel">
+                <div className="live-audit-summary">
+                  <div>
+                    <strong>Executive Risk Report</strong>
+                    <span>
+                      {auditResult.scan_mode === "SANDBOX_DEMO_SIMULATION"
+                        ? "Sandbox Demo Mode"
+                        : "Live Non-Destructive HTTP Check"}{" "}
+                      · {auditResult.audit_duration_seconds}s
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    className="reset-preview-btn"
+                    onClick={() => setAuditResult(null)}
+                  >
+                    Reset preview
+                  </button>
+                </div>
+                <div className="live-findings-list">
+                  {auditResult.findings.length === 0 ? (
+                    <article className="live-finding-card">
+                      <h3>No passive security header or CORS gaps flagged on landing URL.</h3>
+                      <p className="finding-location">Deep authenticated or API testing requires authorization.</p>
+                    </article>
+                  ) : (
+                    auditResult.findings.map((finding, idx) => (
+                      <article className="live-finding-card" key={`${finding.cwe}-${idx}`}>
+                        <div className="live-finding-head">
+                          <span className={`severity-pill severity-${finding.severity.toLowerCase()}`}>
+                            {finding.severity}
+                          </span>
+                          <span className="finding-cwe">{finding.cwe}</span>
+                          <span className={finding.smt_verified ? "finding-verified" : "finding-cwe"}>
+                            <CheckCircle2 aria-hidden="true" />
+                            {finding.smt_verified ? "Verified Fix Ready" : "Recommended Review"}
+                          </span>
+                        </div>
+                        <h3>{finding.title}</h3>
+                        <p className="finding-location">{finding.location}</p>
+                        {finding.evidence?.observed_header && (
+                          <p className="finding-location">Evidence: {finding.evidence.observed_header}</p>
+                        )}
+                        {finding.repaired_code && (
+                          <pre className="finding-fix-preview"><code>{finding.repaired_code}</code></pre>
+                        )}
+                      </article>
+                    ))
+                  )}
+                </div>
+                {auditResult.limitations && auditResult.limitations.length > 0 && (
+                  <p className="finding-location">
+                    Scope note: {auditResult.limitations[0]}
+                  </p>
+                )}
+              </div>
+            ) : (
+              <div className="product-preview">
+                <img
+                  src={scanPreview}
+                  width={1536}
+                  height={1024}
+                  alt="Example GrayStrike security audit: three findings checked, with three verified fixes ready."
+                  fetchPriority="high"
+                />
+              </div>
+            )}
             <div className="visual-footline">
               <span><CheckCircle2 aria-hidden="true" /> Verified fixes</span>
               <a href="#how-it-works">See how it works <ArrowRight aria-hidden="true" /></a>
