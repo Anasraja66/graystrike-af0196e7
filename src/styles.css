@@ -367,6 +367,11 @@
 .live-audit-summary { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; padding-bottom: 10px; border-bottom: 1px solid var(--section-rule); }
 .live-audit-summary strong { display: block; font-size: 13px; font-weight: 700; color: var(--foreground); }
 .live-audit-summary span { font-size: 11px; color: var(--muted-foreground); }
+.live-audit-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.shield-activate-btn { border: 1px solid var(--color-brand-blue); background: var(--color-brand-blue); color: var(--primary-foreground); border-radius: 6px; padding: 5px 10px; font-size: 11px; font-weight: 600; cursor: pointer; transition: background 150ms ease; }
+.shield-activate-btn:hover { background: var(--color-brand-blue-strong); }
+.shield-activate-btn:disabled { opacity: 0.7; cursor: wait; }
+.shield-active-card { border-color: var(--color-brand-blue); background: var(--brand-blue-soft); }
 .reset-preview-btn { border: 1px solid var(--border); background: var(--background); color: var(--muted-foreground); border-radius: 6px; padding: 5px 10px; font-size: 11px; font-weight: 600; cursor: pointer; transition: color 150ms ease, border-color 150ms ease; }
 .reset-preview-btn:hover { color: var(--color-brand-blue); border-color: var(--color-brand-blue); }
 .live-findings-list { display: flex; flex-direction: column; gap: 10px; }

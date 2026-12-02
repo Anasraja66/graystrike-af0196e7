@@ -45,6 +45,22 @@ type AuditFinding = {
   z3_verdict?: string;
 };
 
+type ShieldRule = {
+  cwe: string;
+  rule_name: string;
+  action: string;
+  rule_snippet: string;
+};
+
+type CloudShieldResponse = {
+  status: string;
+  shield_id: string;
+  domain: string;
+  provider: string;
+  active_waf_rules: number;
+  rules: ShieldRule[];
+};
+
 type AuditResponse = {
   status: string;
   scan_mode?: string;
@@ -151,7 +167,32 @@ function GrayStrikeHome() {
   const [scanMessage, setScanMessage] = useState("");
   const [isScanning, setIsScanning] = useState(false);
   const [auditResult, setAuditResult] = useState<AuditResponse | null>(null);
+  const [shieldResult, setShieldResult] = useState<CloudShieldResponse | null>(null);
+  const [shieldLoading, setShieldLoading] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
+
+  async function handleEnableShield() {
+    if (!auditResult) return;
+    setShieldLoading(true);
+    try {
+      const cweIds = auditResult.findings.map((f) => f.cwe);
+      const res = await fetch("/api/v1/audit/enable-cloud-shield", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          target_url: auditResult.target_url,
+          cwe_ids: cweIds.length > 0 ? cweIds : undefined,
+          provider: "cloudflare",
+        }),
+      });
+      if (res.ok) {
+        const data: CloudShieldResponse = await res.json();
+        setShieldResult(data);
+      }
+    } finally {
+      setShieldLoading(false);
+    }
+  }
 
   async function handleScan(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -163,6 +204,7 @@ function GrayStrikeHome() {
 
     const normalizedUrl = /^https?:\/\//i.test(raw) ? raw : `https://${raw}`;
     setWebsite(normalizedUrl);
+    setShieldResult(null);
     setIsScanning(true);
     setScanMessage("Running non-destructive security assessment...");
 
@@ -323,14 +365,44 @@ function GrayStrikeHome() {
                       · {auditResult.audit_duration_seconds}s
                     </span>
                   </div>
-                  <button
-                    type="button"
-                    className="reset-preview-btn"
-                    onClick={() => setAuditResult(null)}
-                  >
-                    Reset preview
-                  </button>
+                  <div className="live-audit-actions">
+                    <button
+                      type="button"
+                      className="shield-activate-btn"
+                      disabled={shieldLoading}
+                      onClick={handleEnableShield}
+                    >
+                      {shieldResult ? "Cloud Shield Active" : shieldLoading ? "Activating..." : "1-Click Cloud Shield"}
+                    </button>
+                    <button
+                      type="button"
+                      className="reset-preview-btn"
+                      onClick={() => {
+                        setAuditResult(null);
+                        setShieldResult(null);
+                      }}
+                    >
+                      Reset preview
+                    </button>
+                  </div>
                 </div>
+                {shieldResult && (
+                  <div className="live-finding-card shield-active-card">
+                    <div className="live-finding-head">
+                      <span className="severity-pill severity-low">EDGE SHIELD ACTIVE</span>
+                      <span className="finding-cwe">{shieldResult.active_waf_rules} virtual-patch rules</span>
+                      <span className="finding-verified">
+                        <CheckCircle2 aria-hidden="true" /> No Code Edits Required
+                      </span>
+                    </div>
+                    <p className="finding-location">
+                      Cloudflare WAF / edge rules ready for {shieldResult.domain}:
+                    </p>
+                    <pre className="finding-fix-preview">
+                      <code>{shieldResult.rules.map((r) => `${r.cwe}: ${r.rule_snippet}`).join("\n")}</code>
+                    </pre>
+                  </div>
+                )}
                 <div className="live-findings-list">
                   {auditResult.findings.length === 0 ? (
                     <article className="live-finding-card">
