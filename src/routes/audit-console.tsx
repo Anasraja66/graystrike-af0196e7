@@ -53,7 +53,7 @@ export const Route = createFileRoute("/audit-console")({
       {
         name: "description",
         content:
-          "Inspect live multi-agent quorum decisions, Z3 SMT verification verdicts, and human approval gates.",
+          "Inspect evidence-based deterministic quorum votes, Z3 subset verification verdicts, and human approval gates.",
       },
     ],
   }),
@@ -135,9 +135,9 @@ function AuditConsolePage() {
           <div className="console-header">
             <div>
               <span className="section-kicker"><span /> AUTHORIZED TECHNICAL CONSOLE</span>
-              <h1>Agent Audit Logs &amp; Formal Proof Evidence</h1>
+              <h1>Agent Audit Logs &amp; Verification Evidence</h1>
               <p className="console-subtitle">
-                Inspect scan modes, Z3 verification verdicts, multi-agent peer votes, and human approval gates.
+                Inspect scan modes, Z3 subset verification verdicts, evidence-based evaluator quorum votes, and human approval gates.
               </p>
             </div>
             <div className="console-controls">
@@ -224,7 +224,7 @@ function AuditConsolePage() {
                   <div className="console-panels-grid">
                     <div className="console-subpanel">
                       <h3>
-                        <ShieldAlert aria-hidden="true" /> Z3 Formal Verification Verdicts
+                        <ShieldAlert aria-hidden="true" /> Z3 Subset Verification Verdicts
                       </h3>
                       {record.z3_verdicts.length === 0 ? (
                         <p className="finding-location">No findings evaluated.</p>
@@ -244,7 +244,7 @@ function AuditConsolePage() {
 
                     <div className="console-subpanel">
                       <h3>
-                        <Users aria-hidden="true" /> Multi-Agent Quorum Votes
+                        <Users aria-hidden="true" /> Deterministic Evaluator Quorum Votes
                       </h3>
                       {record.agent_audit_log.length === 0 ? (
                         <p className="finding-location">No agent deliberation entries.</p>

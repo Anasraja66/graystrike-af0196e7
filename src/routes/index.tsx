@@ -76,6 +76,17 @@ type AuditResponse = {
   pull_request_branch?: string;
 };
 
+type DomainChallenge = {
+  status: string;
+  domain: string;
+  normalized_url: string;
+  token: string;
+  dns_txt_record: { type: string; host: string; value: string };
+  http_well_known: { url: string; expected_body: string };
+  instructions?: string[];
+  errors?: string[];
+};
+
 export const Route = createFileRoute("/")({
   head: () => ({
     meta: [
@@ -83,13 +94,13 @@ export const Route = createFileRoute("/")({
       {
         name: "description",
         content:
-          "Find security gaps, review verified fixes, and protect your website and apps with GrayStrike. Security that works in the background.",
+          "Find security gaps, review fixes, and protect your website and apps with GrayStrike. Security that works in the background.",
       },
       { property: "og:title", content: "GrayStrike — Find it. Fix it. Get back to work." },
       {
         property: "og:description",
         content:
-          "Find security gaps, review verified fixes, and protect your website and apps with GrayStrike.",
+          "Find security gaps, review fixes, and protect your website and apps with GrayStrike.",
       },
       { property: "og:type", content: "website" },
       { name: "twitter:card", content: "summary_large_image" },
@@ -159,7 +170,7 @@ const steps = [
 ];
 
 const productPillars = [
-  { icon: ShieldCheck, label: "Verified findings" },
+  { icon: ShieldCheck, label: "Evidence-backed findings" },
   { icon: Code2, label: "Reviewable repairs" },
   { icon: LockKeyhole, label: "Security, built in" },
 ];
@@ -169,6 +180,8 @@ function GrayStrikeHome() {
   const [scanMessage, setScanMessage] = useState("");
   const [isScanning, setIsScanning] = useState(false);
   const [auditResult, setAuditResult] = useState<AuditResponse | null>(null);
+  const [verificationChallenge, setVerificationChallenge] = useState<DomainChallenge | null>(null);
+  const [verifyingDomain, setVerifyingDomain] = useState(false);
   const [shieldResult, setShieldResult] = useState<CloudShieldResponse | null>(null);
   const [shieldLoading, setShieldLoading] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
@@ -196,6 +209,105 @@ function GrayStrikeHome() {
     }
   }
 
+  async function executeAudit(targetUrl: string, scanMode: "live" | "demo") {
+    setShieldResult(null);
+    setIsScanning(true);
+    setScanMessage(
+      scanMode === "demo"
+        ? "Running isolated sandbox demo audit..."
+        : "Checking domain authorization and running non-destructive security assessment...",
+    );
+
+    try {
+      const response = await fetch(`${API_BASE}/api/v1/audit/run-url-audit`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          target_url: targetUrl,
+          client_name: "Web Visitor",
+          environment: "ci_cd_sandbox",
+          user_role: "secops_admin",
+          auto_remediate: true,
+          scan_mode: scanMode,
+        }),
+      });
+
+      const data = await response.json().catch(() => ({}));
+      const blockedPayload = data?.detail?.status === "BLOCKED_UNVERIFIED_DOMAIN" ? data.detail : data;
+
+      if (response.status === 403 && blockedPayload?.status === "BLOCKED_UNVERIFIED_DOMAIN") {
+        setAuditResult(null);
+        setVerificationChallenge(blockedPayload.challenge as DomainChallenge);
+        setScanMessage(
+          `Domain ownership verification required before live scanning ${blockedPayload.target_domain}.`,
+        );
+        return;
+      }
+
+      if (!response.ok) {
+        setAuditResult(null);
+        const detailText =
+          typeof data?.detail === "string"
+            ? data.detail
+            : data?.detail?.error || `Request blocked or failed (status ${response.status}).`;
+        setScanMessage(detailText);
+        return;
+      }
+
+      if (data.status === "TARGET_UNREACHABLE" || data.status?.startsWith("BLOCKED_")) {
+        setAuditResult(null);
+        setScanMessage(data.error || "Target could not be scanned.");
+        return;
+      }
+
+      setVerificationChallenge(null);
+      setAuditResult(data as AuditResponse);
+      const verifiedCount = (data.findings || []).filter((f: AuditFinding) => f.smt_verified).length;
+      const modeText = data.scan_mode === "SANDBOX_DEMO_SIMULATION" ? "SANDBOX DEMO" : "LIVE HTTP CHECK";
+      setScanMessage(
+        `Completed in ${data.audit_duration_seconds}s (${modeText}): ${data.findings_count} findings observed, ${verifiedCount} checked UNSAT in Z3 subset.`,
+      );
+    } catch {
+      setScanMessage("Could not reach the audit server. Make sure the local backend API is running.");
+    } finally {
+      setIsScanning(false);
+    }
+  }
+
+  async function handleConfirmDomainVerification() {
+    if (!verificationChallenge) return;
+    setVerifyingDomain(true);
+    setScanMessage(`Verifying DNS TXT / HTTP token for ${verificationChallenge.domain}...`);
+    try {
+      const res = await fetch(`${API_BASE}/api/v1/audit/verify-domain/confirm`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ target_url: verificationChallenge.normalized_url }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.verified) {
+        setScanMessage(`Verified ${data.domain} via ${data.method}. Starting live audit...`);
+        await executeAudit(verificationChallenge.normalized_url, "live");
+      } else {
+        setVerificationChallenge((prev) =>
+          prev
+            ? {
+                ...prev,
+                errors: Array.isArray(data?.errors)
+                  ? data.errors
+                  : [data?.detail || "Verification token was not detected yet."],
+              }
+            : prev,
+        );
+        setScanMessage("Ownership token not detected yet. Confirm DNS TXT / HTTP file propagation and retry.");
+      }
+    } catch {
+      setScanMessage("Could not reach the verification endpoint.");
+    } finally {
+      setVerifyingDomain(false);
+    }
+  }
+
   async function handleScan(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const raw = website.trim();
@@ -206,47 +318,7 @@ function GrayStrikeHome() {
 
     const normalizedUrl = /^https?:\/\//i.test(raw) ? raw : `https://${raw}`;
     setWebsite(normalizedUrl);
-    setShieldResult(null);
-    setIsScanning(true);
-    setScanMessage("Running non-destructive security assessment...");
-
-    try {
-      const response = await fetch(`${API_BASE}/api/v1/audit/run-url-audit`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          target_url: normalizedUrl,
-          client_name: "Web Visitor",
-          environment: "ci_cd_sandbox",
-          user_role: "secops_admin",
-          auto_remediate: true,
-          scan_mode: "live",
-        }),
-      });
-
-      const data = await response.json().catch(() => ({}));
-      if (!response.ok) {
-        setAuditResult(null);
-        setScanMessage(data?.detail || `Request blocked or failed (status ${response.status}).`);
-        return;
-      }
-
-      if (data.status === "TARGET_UNREACHABLE" || data.status?.startsWith("BLOCKED_")) {
-        setAuditResult(null);
-        setScanMessage(data.error || "Target could not be scanned.");
-        return;
-      }
-
-      setAuditResult(data as AuditResponse);
-      const verifiedCount = (data.findings || []).filter((f: AuditFinding) => f.smt_verified).length;
-      setScanMessage(
-        `Completed in ${data.audit_duration_seconds}s (${data.scan_mode || "LIVE"}): ${data.findings_count} findings observed, ${verifiedCount} formally verified.`,
-      );
-    } catch {
-      setScanMessage("Could not reach the audit server. Make sure the local backend API is running.");
-    } finally {
-      setIsScanning(false);
-    }
+    await executeAudit(normalizedUrl, "live");
   }
 
   return (
@@ -347,15 +419,72 @@ function GrayStrikeHome() {
             <div className="visual-topline">
               <span className="visual-live">
                 <span />
-                {auditResult ? `Live audit · ${auditResult.target_domain}` : "Example audit"}
+                {verificationChallenge
+                  ? `Verify · ${verificationChallenge.domain}`
+                  : auditResult
+                    ? `Audit · ${auditResult.target_domain}`
+                    : "Example audit"}
               </span>
               <span className="visual-caption">
-                {auditResult
-                  ? `${auditResult.scan_mode === "SANDBOX_DEMO_SIMULATION" ? "DEMO" : "LIVE"} · ${auditResult.findings_count} FINDINGS`
-                  : "CLEAR. CHECKED. READY."}
+                {verificationChallenge
+                  ? "OWNERSHIP CHECK REQUIRED"
+                  : auditResult
+                    ? `${auditResult.scan_mode === "SANDBOX_DEMO_SIMULATION" ? "SANDBOX DEMO" : "LIVE CHECK"} · ${auditResult.findings_count} FINDINGS`
+                    : "CLEAR. CHECKED. READY."}
               </span>
             </div>
-            {auditResult ? (
+            {verificationChallenge ? (
+              <div className="live-audit-panel">
+                <div className="live-audit-summary">
+                  <div>
+                    <strong>Verify Domain Ownership</strong>
+                    <span>Authorize live scanning for {verificationChallenge.domain} via DNS TXT or HTTP file</span>
+                  </div>
+                  <div className="live-audit-actions">
+                    <button
+                      type="button"
+                      className="shield-activate-btn"
+                      disabled={verifyingDomain || isScanning}
+                      onClick={handleConfirmDomainVerification}
+                    >
+                      {verifyingDomain ? "Checking..." : "Check & Run Live Scan"}
+                    </button>
+                    <button
+                      type="button"
+                      className="reset-preview-btn"
+                      disabled={isScanning}
+                      onClick={() => executeAudit(verificationChallenge.normalized_url, "demo")}
+                    >
+                      Run Sandbox Demo
+                    </button>
+                    <button
+                      type="button"
+                      className="reset-preview-btn"
+                      onClick={() => setVerificationChallenge(null)}
+                    >
+                      Dismiss
+                    </button>
+                  </div>
+                </div>
+                <div className="live-finding-card">
+                  <div className="live-finding-head">
+                    <span className="severity-pill severity-medium">OPTION A · DNS TXT</span>
+                    <span className="finding-cwe">{verificationChallenge.dns_txt_record.host}</span>
+                  </div>
+                  <pre className="finding-fix-preview"><code>{verificationChallenge.dns_txt_record.value}</code></pre>
+                </div>
+                <div className="live-finding-card">
+                  <div className="live-finding-head">
+                    <span className="severity-pill severity-low">OPTION B · HTTP WELL-KNOWN</span>
+                  </div>
+                  <p className="finding-location">{verificationChallenge.http_well_known.url}</p>
+                  <pre className="finding-fix-preview"><code>{verificationChallenge.http_well_known.expected_body}</code></pre>
+                </div>
+                {verificationChallenge.errors && verificationChallenge.errors.length > 0 && (
+                  <p className="finding-location">Latest check: {verificationChallenge.errors[0]}</p>
+                )}
+              </div>
+            ) : auditResult ? (
               <div className="live-audit-panel">
                 <div className="live-audit-summary">
                   <div>
@@ -421,7 +550,7 @@ function GrayStrikeHome() {
                           <span className="finding-cwe">{finding.cwe}</span>
                           <span className={finding.smt_verified ? "finding-verified" : "finding-cwe"}>
                             <CheckCircle2 aria-hidden="true" />
-                            {finding.smt_verified ? "Verified Fix Ready" : "Recommended Review"}
+                            {finding.smt_verified ? "Z3 Subset Checked (UNSAT)" : "Advisory Review"}
                           </span>
                         </div>
                         <h3>{finding.title}</h3>
@@ -448,13 +577,13 @@ function GrayStrikeHome() {
                   src={scanPreview}
                   width={1536}
                   height={1024}
-                  alt="Example GrayStrike security audit: three findings checked, with three verified fixes ready."
+                  alt="Example GrayStrike security audit: three findings analyzed with remediation previews ready for review."
                   fetchPriority="high"
                 />
               </div>
             )}
             <div className="visual-footline">
-              <span><CheckCircle2 aria-hidden="true" /> Verified fixes</span>
+              <span><CheckCircle2 aria-hidden="true" /> Reviewable fixes · Human gate</span>
               <a href="#how-it-works">See how it works <ArrowRight aria-hidden="true" /></a>
             </div>
           </div>
