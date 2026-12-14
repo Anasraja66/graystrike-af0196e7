@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from "react";
-import { createFileRoute } from "@tanstack/react-router";
+import { createFileRoute, Link } from "@tanstack/react-router";
 import {
   ArrowDownRight,
   ArrowRight,
@@ -27,6 +27,8 @@ import {
 
 import { Button } from "@/components/ui/button";
 import scanPreview from "@/assets/graystrike-scan-product.png";
+
+const API_BASE = (import.meta.env["VITE_API_BASE_URL"] || "").replace(/\/$/, "");
 
 type AuditFinding = {
   cwe: string;
@@ -176,7 +178,7 @@ function GrayStrikeHome() {
     setShieldLoading(true);
     try {
       const cweIds = auditResult.findings.map((f) => f.cwe);
-      const res = await fetch("/api/v1/audit/enable-cloud-shield", {
+      const res = await fetch(`${API_BASE}/api/v1/audit/enable-cloud-shield`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -209,7 +211,7 @@ function GrayStrikeHome() {
     setScanMessage("Running non-destructive security assessment...");
 
     try {
-      const response = await fetch("/api/v1/audit/run-url-audit", {
+      const response = await fetch(`${API_BASE}/api/v1/audit/run-url-audit`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -575,6 +577,7 @@ function GrayStrikeHome() {
             <a href="#why-graystrike">The problem</a>
             <a href="#how-it-works">How it works</a>
             <a href="#trust">Trust &amp; compliance</a>
+            <Link to="/audit-console">Audit Console</Link>
           </nav>
           <a href="#free-scan" className="footer-contact">Start securing <ArrowUpRight aria-hidden="true" /></a>
         </div>
