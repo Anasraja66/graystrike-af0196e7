@@ -1,8 +1,10 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import {
   ArrowLeft,
   CheckCircle2,
+  LockKeyhole,
+  LogOut,
   RefreshCw,
   RotateCcw,
   Shield,
@@ -46,6 +48,18 @@ type AuditLogRecord = {
   };
 };
 
+type AuthenticatedUser = {
+  id: string;
+  email: string;
+  full_name?: string;
+  org_id?: string;
+  org_name?: string;
+  role?: string;
+};
+
+const TOKEN_STORAGE_KEY = "gs_access_token";
+const USER_STORAGE_KEY = "gs_auth_user";
+
 export const Route = createFileRoute("/audit-console")({
   head: () => ({
     meta: [
@@ -61,17 +75,57 @@ export const Route = createFileRoute("/audit-console")({
 });
 
 function AuditConsolePage() {
+  const [token, setToken] = useState<string>(() => {
+    if (typeof window === "undefined") return "";
+    return window.sessionStorage.getItem(TOKEN_STORAGE_KEY) || "";
+  });
+  const [authUser, setAuthUser] = useState<AuthenticatedUser | null>(() => {
+    if (typeof window === "undefined") return null;
+    try {
+      const raw = window.sessionStorage.getItem(USER_STORAGE_KEY);
+      return raw ? (JSON.parse(raw) as AuthenticatedUser) : null;
+    } catch {
+      return null;
+    }
+  });
+  const [authMode, setAuthMode] = useState<"login" | "register">("login");
+  const [emailInput, setEmailInput] = useState("");
+  const [passwordInput, setPasswordInput] = useState("");
+  const [fullNameInput, setFullNameInput] = useState("");
+  const [orgNameInput, setOrgNameInput] = useState("");
+  const [authSubmitting, setAuthSubmitting] = useState(false);
+
   const [logs, setLogs] = useState<AuditLogRecord[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState("");
-  const [reviewerName, setReviewerName] = useState("anas.raja");
   const [updatingId, setUpdatingId] = useState<string | null>(null);
 
+  const handleSignOut = useCallback(() => {
+    setToken("");
+    setAuthUser(null);
+    setLogs([]);
+    if (typeof window !== "undefined") {
+      window.sessionStorage.removeItem(TOKEN_STORAGE_KEY);
+      window.sessionStorage.removeItem(USER_STORAGE_KEY);
+    }
+  }, []);
+
   const fetchLogs = useCallback(async () => {
+    if (!token) {
+      setLogs([]);
+      return;
+    }
     setLoading(true);
     setErrorMsg("");
     try {
-      const res = await fetch(`${API_BASE}/api/v1/audit/logs?limit=20`);
+      const res = await fetch(`${API_BASE}/api/v1/audit/logs?limit=20`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (res.status === 401) {
+        handleSignOut();
+        setErrorMsg("Session expired or unauthorized. Please sign in to access audit telemetry.");
+        return;
+      }
       if (!res.ok) {
         throw new Error(`Audit log endpoint returned status ${res.status}`);
       }
@@ -82,25 +136,86 @@ function AuditConsolePage() {
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [handleSignOut, token]);
 
   useEffect(() => {
-    fetchLogs();
-  }, [fetchLogs]);
+    if (token) {
+      fetchLogs();
+    }
+  }, [fetchLogs, token]);
+
+  async function handleAuthSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setAuthSubmitting(true);
+    setErrorMsg("");
+    try {
+      let res: Response;
+      if (authMode === "login") {
+        const body = new URLSearchParams();
+        body.set("username", emailInput.trim());
+        body.set("password", passwordInput);
+        res = await fetch(`${API_BASE}/api/v1/auth/login`, {
+          method: "POST",
+          headers: { "Content-Type": "application/x-www-form-urlencoded" },
+          body: body.toString(),
+        });
+      } else {
+        res = await fetch(`${API_BASE}/api/v1/auth/register`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            email: emailInput.trim(),
+            password: passwordInput,
+            full_name: fullNameInput.trim() || "Security Lead",
+            org_name: orgNameInput.trim() || "Workspace Team",
+          }),
+        });
+      }
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.access_token) {
+        setErrorMsg(typeof data?.detail === "string" ? data.detail : "Authentication failed.");
+        return;
+      }
+      setToken(data.access_token);
+      setAuthUser(data.user || null);
+      if (typeof window !== "undefined") {
+        window.sessionStorage.setItem(TOKEN_STORAGE_KEY, data.access_token);
+        if (data.user) {
+          window.sessionStorage.setItem(USER_STORAGE_KEY, JSON.stringify(data.user));
+        }
+      }
+    } catch {
+      setErrorMsg("Could not reach the authentication server.");
+    } finally {
+      setAuthSubmitting(false);
+    }
+  }
 
   async function submitDecision(auditId: string, decision: "approve" | "rollback") {
-    const cleanReviewer = reviewerName.trim() || "security.lead";
+    if (!token) return;
     setUpdatingId(auditId);
+    setErrorMsg("");
     try {
       const res = await fetch(`${API_BASE}/api/v1/audit/${auditId}/decision`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ decision, reviewer: cleanReviewer }),
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ decision, reviewer: authUser?.email || "authenticated.reviewer" }),
       });
-      if (res.ok) {
-        const updated = await res.json();
-        setLogs((prev) => prev.map((item) => (item.audit_id === auditId ? updated : item)));
+      if (res.status === 401) {
+        handleSignOut();
+        setErrorMsg("Session expired. Sign in again to approve or roll back patches.");
+        return;
       }
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        setErrorMsg(typeof err?.detail === "string" ? err.detail : `Action denied (status ${res.status}).`);
+        return;
+      }
+      const updated = await res.json();
+      setLogs((prev) => prev.map((item) => (item.audit_id === auditId ? updated : item)));
     } finally {
       setUpdatingId(null);
     }
@@ -141,25 +256,115 @@ function AuditConsolePage() {
               </p>
             </div>
             <div className="console-controls">
-              <label className="reviewer-field">
-                <span>Reviewer ID</span>
-                <input
-                  type="text"
-                  value={reviewerName}
-                  onChange={(e) => setReviewerName(e.target.value)}
-                  placeholder="engineer.name"
-                />
-              </label>
-              <Button type="button" onClick={fetchLogs} className="button-blue" disabled={loading}>
-                <RefreshCw className={loading ? "animate-spin" : ""} aria-hidden="true" />
-                Refresh Logs
-              </Button>
+              {token ? (
+                <>
+                  <div className="reviewer-field">
+                    <span>Signed-In Reviewer ({authUser?.role || "member"})</span>
+                    <input type="text" value={authUser?.email || "Authenticated"} readOnly />
+                  </div>
+                  <Button type="button" onClick={fetchLogs} className="button-blue" disabled={loading}>
+                    <RefreshCw className={loading ? "animate-spin" : ""} aria-hidden="true" />
+                    Refresh Logs
+                  </Button>
+                  <Button type="button" variant="outline" onClick={handleSignOut}>
+                    <LogOut aria-hidden="true" /> Sign out
+                  </Button>
+                </>
+              ) : (
+                <span className="severity-pill severity-medium">
+                  <LockKeyhole aria-hidden="true" /> Sign in required
+                </span>
+              )}
             </div>
           </div>
 
           {errorMsg && <p className="scan-feedback">{errorMsg}</p>}
 
-          {!loading && logs.length === 0 && !errorMsg && (
+          {!token && (
+            <form className="console-record-card" onSubmit={handleAuthSubmit}>
+              <div className="console-record-top">
+                <div>
+                  <span className="section-kicker"><span /> TENANT ACCESS CONTROL</span>
+                  <h2>{authMode === "login" ? "Sign in to Audit Console" : "Create Workspace Reviewer Account"}</h2>
+                  <p className="finding-location">
+                    Audit logs and patch approval gates are tenant-isolated and require an authorized JWT session.
+                  </p>
+                </div>
+                <div className="console-decision-actions">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant={authMode === "login" ? "default" : "outline"}
+                    onClick={() => setAuthMode("login")}
+                  >
+                    Sign in
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant={authMode === "register" ? "default" : "outline"}
+                    onClick={() => setAuthMode("register")}
+                  >
+                    Register workspace
+                  </Button>
+                </div>
+              </div>
+              <div className="console-panels-grid">
+                <label className="reviewer-field">
+                  <span>Work Email</span>
+                  <input
+                    type="email"
+                    required
+                    value={emailInput}
+                    onChange={(e) => setEmailInput(e.target.value)}
+                    placeholder="security@company.com"
+                  />
+                </label>
+                <label className="reviewer-field">
+                  <span>Password (min 8 chars)</span>
+                  <input
+                    type="password"
+                    required
+                    minLength={8}
+                    value={passwordInput}
+                    onChange={(e) => setPasswordInput(e.target.value)}
+                    placeholder="••••••••"
+                  />
+                </label>
+                {authMode === "register" && (
+                  <>
+                    <label className="reviewer-field">
+                      <span>Full Name</span>
+                      <input
+                        type="text"
+                        required
+                        value={fullNameInput}
+                        onChange={(e) => setFullNameInput(e.target.value)}
+                        placeholder="Anas Raja"
+                      />
+                    </label>
+                    <label className="reviewer-field">
+                      <span>Organization Name</span>
+                      <input
+                        type="text"
+                        required
+                        value={orgNameInput}
+                        onChange={(e) => setOrgNameInput(e.target.value)}
+                        placeholder="Anas Technology"
+                      />
+                    </label>
+                  </>
+                )}
+              </div>
+              <div>
+                <Button type="submit" className="button-blue" disabled={authSubmitting}>
+                  {authSubmitting ? "Authenticating..." : authMode === "login" ? "Unlock Audit Console" : "Create & Sign In"}
+                </Button>
+              </div>
+            </form>
+          )}
+
+          {token && !loading && logs.length === 0 && !errorMsg && (
             <div className="console-empty-card">
               <ShieldCheck aria-hidden="true" />
               <h2>No audit telemetry recorded yet</h2>

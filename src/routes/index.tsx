@@ -219,9 +219,15 @@ function GrayStrikeHome() {
     );
 
     try {
+      const authToken =
+        typeof window !== "undefined" ? window.sessionStorage.getItem("gs_access_token") : null;
+      const reqHeaders: Record<string, string> = { "Content-Type": "application/json" };
+      if (authToken) {
+        reqHeaders["Authorization"] = `Bearer ${authToken}`;
+      }
       const response = await fetch(`${API_BASE}/api/v1/audit/run-url-audit`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: reqHeaders,
         body: JSON.stringify({
           target_url: targetUrl,
           client_name: "Web Visitor",
